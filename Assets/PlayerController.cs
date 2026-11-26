@@ -1,17 +1,21 @@
+using System.Collections;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
 using TMPro;
 
 public class PlayerController : MonoBehaviour
 {
     [Header("Movement")]
     public float moveSpeed = 5f;
+    public float acceleration = 20f;
     public float speedBoostMultiplier = 2f;
     private float currentSpeed;
     private float boostTimer = 0f;
 
     [Header("Health")]
     public int maxHealth = 3;
+    public float hazardRespawnDelay = 3f;
     private int currentHealth;
 
     [Header("Score")]
@@ -23,7 +27,8 @@ public class PlayerController : MonoBehaviour
 
     [Header("Mobile Controls")]
     public VirtualJoystick joystick;
-    public bool useGyroscope = false; // Галочка для включения гироскопа
+    public bool useTilt = true;
+    public float tiltSensitivity = 2f;
 
     private Rigidbody2D rb;
     private Vector2 moveInput;
@@ -33,61 +38,31 @@ public class PlayerController : MonoBehaviour
         rb = GetComponent<Rigidbody2D>();
         currentHealth = maxHealth;
         currentSpeed = moveSpeed;
-        
-        UpdateUI(); 
-        
-        // Включение гироскопа, если галочка стоит
-        if (useGyroscope && SystemInfo.supportsGyroscope)
-        {
-            Input.gyro.enabled = true;
-            Debug.Log("Гироскоп включен");
-        }
-        
+
+        UpdateUI();
+
         Debug.Log("Игра началась. Здоровье: " + currentHealth + ", Счёт: " + score);
     }
 
     void Update()
     {
-        // 1. Ввод с клавиатуры
-        float x = 0f;
-        float y = 0f;
-        if (Keyboard.current.wKey.isPressed || Keyboard.current.upArrowKey.isPressed) y = 1f;
-        if (Keyboard.current.sKey.isPressed || Keyboard.current.downArrowKey.isPressed) y = -1f;
-        if (Keyboard.current.aKey.isPressed || Keyboard.current.leftArrowKey.isPressed) x = -1f;
-        if (Keyboard.current.dKey.isPressed || Keyboard.current.rightArrowKey.isPressed) x = 1f;
-        Vector2 keyboardInput = new Vector2(x, y).normalized;
+        Vector2 joystickInput = joystick != null ? joystick.GetInput() : Vector2.zero;
+        Vector2 tiltInput = ReadTilt();
+        Vector2 keyboardInput = ReadKeyboard();
 
-        // 2. Ввод с джойстика
-        Vector2 joystickInput = Vector2.zero;
-        if (joystick != null) joystickInput = joystick.GetInput();
-
-        // 3. Ввод с гироскопа
-        Vector2 gyroInput = Vector2.zero;
-        if (useGyroscope && SystemInfo.supportsGyroscope)
-        {
-            // Берем наклон телефона по осям X и Y (упрощенно)
-            gyroInput.x = Input.gyro.rotationRateUnbiased.y * -0.5f;
-            gyroInput.y = Input.gyro.rotationRateUnbiased.x * 0.5f;
-            
-            // Ограничиваем, чтобы не улететь за пределы -1..1
-            gyroInput = Vector2.ClampMagnitude(gyroInput, 1f);
-        }
-
-        // 4. Выбираем приоритетный ввод
-        if (useGyroscope && gyroInput.magnitude > 0.1f)
-        {
-            moveInput = gyroInput;
-        }
-        else if (joystickInput.magnitude > 0.1f)
+        if (joystickInput.magnitude > 0.1f)
         {
             moveInput = joystickInput;
+        }
+        else if (tiltInput.magnitude > 0.1f)
+        {
+            moveInput = tiltInput;
         }
         else
         {
             moveInput = keyboardInput;
         }
 
-        // Таймер ускорения
         if (boostTimer > 0)
         {
             boostTimer -= Time.deltaTime;
@@ -101,7 +76,30 @@ public class PlayerController : MonoBehaviour
 
     void FixedUpdate()
     {
-        rb.linearVelocity = moveInput * currentSpeed;
+        Vector2 target = moveInput * currentSpeed;
+        rb.linearVelocity = Vector2.MoveTowards(rb.linearVelocity, target, acceleration * Time.fixedDeltaTime);
+    }
+
+    Vector2 ReadKeyboard()
+    {
+        Keyboard keyboard = Keyboard.current;
+        if (keyboard == null) return Vector2.zero;
+
+        float x = 0f;
+        float y = 0f;
+        if (keyboard.wKey.isPressed || keyboard.upArrowKey.isPressed) y = 1f;
+        if (keyboard.sKey.isPressed || keyboard.downArrowKey.isPressed) y = -1f;
+        if (keyboard.aKey.isPressed || keyboard.leftArrowKey.isPressed) x = -1f;
+        if (keyboard.dKey.isPressed || keyboard.rightArrowKey.isPressed) x = 1f;
+        return new Vector2(x, y).normalized;
+    }
+
+    Vector2 ReadTilt()
+    {
+        if (!useTilt || !SystemInfo.supportsAccelerometer) return Vector2.zero;
+
+        Vector3 acc = Input.acceleration;
+        return Vector2.ClampMagnitude(new Vector2(acc.x, acc.y) * tiltSensitivity, 1f);
     }
 
     void OnTriggerEnter2D(Collider2D other)
@@ -111,20 +109,19 @@ public class PlayerController : MonoBehaviour
             score += 10;
             Debug.Log("Очки! Счёт: " + score);
             Destroy(other.gameObject);
-            UpdateUI(); 
+            UpdateUI();
         }
         else if (other.CompareTag("Damage"))
         {
             currentHealth -= 1;
             Debug.Log("Урон! Здоровье: " + currentHealth);
-            Destroy(other.gameObject);
-            UpdateUI(); 
-            
+            StartCoroutine(RespawnHazard(other.gameObject));
+            UpdateUI();
+
             if (currentHealth <= 0)
             {
                 Debug.Log("Игра окончена. Перезапуск...");
-                UnityEngine.SceneManagement.SceneManager.LoadScene(
-                    UnityEngine.SceneManagement.SceneManager.GetActiveScene().buildIndex);
+                SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
             }
         }
         else if (other.CompareTag("Speed"))
@@ -139,8 +136,17 @@ public class PlayerController : MonoBehaviour
             currentHealth = Mathf.Min(currentHealth + 1, maxHealth);
             Debug.Log("Здоровье! Теперь: " + currentHealth);
             Destroy(other.gameObject);
-            UpdateUI(); 
+            UpdateUI();
         }
+    }
+
+    IEnumerator RespawnHazard(GameObject hazard)
+    {
+        Vector3 start = hazard.transform.position;
+        hazard.SetActive(false);
+        yield return new WaitForSeconds(hazardRespawnDelay);
+        hazard.transform.position = start;
+        hazard.SetActive(true);
     }
 
     void UpdateUI()
@@ -149,5 +155,3 @@ public class PlayerController : MonoBehaviour
         if (healthText != null) healthText.text = "Жизни: " + currentHealth;
     }
 }
-
-// Движение через джойстик и клавиатуру
